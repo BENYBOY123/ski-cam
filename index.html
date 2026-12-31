@@ -12,11 +12,15 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family: -apple-system, system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; flex-direction: column; }
-  .view { position: relative; flex: 1; min-height: 0; display: none; }
+  .view { position: relative; flex: 1; min-height: 0; display: none; border-bottom: 2px solid #000; }
   .view.on { display: block; }
-  .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .view.round canvas { object-fit: contain; }
-  .view video { position: absolute; width: 2px; height: 2px; opacity: 0; }
+  .view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .view span { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.6); border-radius: 10px; padding: 3px 8px; font-size: 12px; }
+  #stage { bottom: calc(env(safe-area-inset-bottom) + 160px) !important; }
+  #src { position: fixed; width: 2px; height: 2px; opacity: 0; }
+  #chips { position: fixed; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 108px); z-index: 10; display: flex; gap: 8px; overflow-x: auto; padding: 4px 12px; }
+  #chips button { flex: none; padding: 8px 12px; font-size: 14px; }
+  #chips button.sel { background: #2b7fff; }
   .top { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 0; right: 0; display: flex; justify-content: center; z-index: 5; }
   #timer { background: rgba(0,0,0,.55); padding: 6px 14px; border-radius: 20px; font-variant-numeric: tabular-nums; }
   #timer.rec { background: #d22; }
@@ -32,25 +36,23 @@
 </style>
 </head>
 <body>
-<div id="stage">
-  <div class="view on" id="v-environment"><video playsinline muted autoplay></video><canvas></canvas></div>
-  <div class="view" id="v-user"><video playsinline muted autoplay></video><canvas></canvas></div>
-</div>
+<div id="stage"></div>
+<video id="src" playsinline muted autoplay></video>
 <div class="top"><div id="timer">00:00</div></div>
 <div id="msg"></div>
+<div id="chips"></div>
 <div id="bar">
-  <button id="modeBtn">Back</button>
+  <button id="modeBtn">Flip</button>
   <button id="recBtn" aria-label="Record"></button>
   <button id="setBtn">Settings</button>
 </div>
 
 <div class="sheet" id="panel">
-  <div class="row"><span>Camera</span><select id="mode"><option value="back">Back</option><option value="front">Front</option><option value="both">Both</option></select></div>
-  <div class="row"><span>Lens look</span><select id="look"><option value="0">Normal</option><option value="1" selected>Fisheye</option><option value="2">Round lens</option></select></div>
+  <div class="row"><span>Camera</span><select id="mode"><option value="environment">Back</option><option value="user">Front</option></select></div>
   <div class="row"><span>Fisheye strength</span><input type="range" id="bend" min="0.1" max="1" step="0.05" value="0.5"></div>
   <div class="row"><span>Zoom</span><input type="range" id="zoom" min="1" max="4" step="0.1" value="1"></div>
-  <div class="row"><span>Snow color boost</span><input type="checkbox" id="snow" checked></div>
-  <div class="row"><span>Resolution</span><select id="res"><option value="720">720p</option><option value="1080" selected>1080p</option></select></div>
+  <div class="row"><span>Color strength</span><input type="range" id="amount" min="0" max="1" step="0.05" value="1"></div>
+  <div class="row"><span>Resolution</span><select id="res"><option value="720" selected>720p</option><option value="1080">1080p</option></select></div>
   <div class="row"><span>Frame rate</span><select id="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
   <div class="row"><span>Record sound</span><input type="checkbox" id="mic" checked></div>
   <div class="row"><span>Start delay</span><select id="delay"><option value="0">None</option><option value="3">3 sec</option><option value="10">10 sec</option></select></div>
@@ -62,38 +64,50 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const FACINGS = ['environment', 'user'];
-let streams = {}, recorders = [], recording = false, busy = false, t0 = 0, timerId, micStream, wakeLock, unsaved = 0;
+let stream = null, recorders = [], recording = false, busy = false, t0 = 0, timerId, micStream, wakeLock, unsaved = 0;
 
 function msg(t, ms = 4000) { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(msg.t); msg.t = setTimeout(() => m.style.display = 'none', ms); }
 
 // Each camera is drawn through WebGL, so the look is part of the recording.
 const VS = 'attribute vec2 p; varying vec2 uv; void main(){ uv = p; gl_Position = vec4(p,0.,1.); }';
 const FS = `precision mediump float;
-varying vec2 uv; uniform sampler2D tex; uniform vec2 size; uniform float look, bend, zoom, snow, mirror;
+varying vec2 uv; uniform sampler2D tex; uniform vec2 size; uniform float bend, zoom, amount, mirror; uniform int m;
+vec3 get(vec2 st){ if (st.x < 0.0 || st.x > 1.0 || st.y < 0.0 || st.y > 1.0) return vec3(0.0); return texture2D(tex, st).rgb; }
 void main(){
   vec2 n = size / min(size.x, size.y);
   vec2 p = uv * n;
   float r = length(p);
-  float k = look > 0.5 ? bend : 0.0;
-  float edge = look > 0.5 ? min(length(n), 1.6) : 1.0;
+  bool lens = m == 1 || m == 2;
+  float k = lens ? bend : 0.0;
+  float edge = lens ? min(length(n), 1.6) : 1.0;
   vec2 q = p * (1.0 + k * r * r) / (1.0 + k * edge * edge * 0.55);
   vec2 s = q / n / zoom;
   if (mirror > 0.5) s.x = -s.x;
   vec2 st = s * 0.5 + 0.5;
-  vec3 c = texture2D(tex, st).rgb;
-  if (st.x < 0.0 || st.x > 1.0 || st.y < 0.0 || st.y > 1.0) c = vec3(0.0);
-  if (snow > 0.5) { c = (c - 0.5) * 1.1 + 0.48; float g = dot(c, vec3(0.299,0.587,0.114)); c = mix(vec3(g), c, 1.2); }
-  if (look > 0.5 && look < 1.5) c *= 1.0 - 0.6 * smoothstep(0.9, length(n), r);
-  if (look > 1.5) c *= 1.0 - smoothstep(0.97, 0.99, r);
+  vec3 o = get(st), c = o;
+  float g = dot(o, vec3(0.299,0.587,0.114));
+  if (m == 3) { c = (o - 0.5) * 1.12 + 0.48; c = mix(vec3(dot(c, vec3(0.333))), c, 1.35); }
+  if (m == 4) c = o * vec3(1.15, 1.02, 0.82);
+  if (m == 5) c = o * vec3(0.85, 0.98, 1.18);
+  if (m == 6) c = vec3((g - 0.5) * 1.2 + 0.5);
+  if (m == 7) c = vec3(g) * vec3(1.2, 1.0, 0.75);
+  if (m == 8) c = mix(vec3(0.0,0.22,0.3), vec3(1.15,0.92,0.7), g) * 0.6 + o * 0.45;
+  if (m == 9) c = o * vec3(1.2, 0.9, 0.8) + vec3(0.08, 0.0, 0.06) * (1.0 - g);
+  if (m == 10) { c = vec3(get(st + vec2(0.006,0.0)).r, o.g, get(st - vec2(0.006,0.0)).b) * 0.9 + 0.06; c *= 0.92 + 0.08 * sin(st.y * 1400.0); }
+  c = mix(o, c, amount);
+  if (m == 1) c *= 1.0 - 0.6 * smoothstep(0.9, length(n), r);
+  if (m == 2) c *= 1.0 - smoothstep(0.97, 0.99, r);
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-const cams = {};
-FACINGS.forEach(f => {
-  const view = $('v-' + f), video = view.querySelector('video'), canvas = view.querySelector('canvas');
+const NAMES = ['Normal','Fisheye','Round','Snow pop','Warm','Cold','B&W','Sepia','Film','Sunset','VHS'];
+let picked = [1, 3, 0];
+const video = $('src');
+const cams = [0, 1, 2].map(() => {
+  const view = document.createElement('div'), canvas = document.createElement('canvas'), label = document.createElement('span');
+  view.className = 'view'; view.append(canvas, label); $('stage').appendChild(view);
   const gl = canvas.getContext('webgl');
-  if (!gl) { msg('This browser cannot draw the camera effects.', 10000); return; }
+  if (!gl) { msg('This browser cannot draw the camera effects.', 10000); return null; }
   const prog = gl.createProgram();
   [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]].forEach(([type, src]) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -108,72 +122,65 @@ FACINGS.forEach(f => {
   [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  const u = {}; ['size','look','bend','zoom','snow','mirror'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
-  cams[f] = { view, video, canvas, gl, u };
+  const u = {}; ['size','m','bend','zoom','amount','mirror'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
+  return { view, canvas, label, gl, u };
 });
 
 function draw() {
-  Object.keys(streams).forEach(f => {
-    const { video, canvas, gl, u } = cams[f];
-    const w = video.videoWidth, h = video.videoHeight;
-    if (!w) return;
+  const w = video.videoWidth, h = video.videoHeight;
+  if (stream && w) picked.forEach((mode, i) => {
+    const { canvas, gl, u } = cams[i];
     if (!recording && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
     gl.uniform2f(u.size, canvas.width, canvas.height);
-    gl.uniform1f(u.look, +$('look').value);
+    gl.uniform1i(u.m, mode);
     gl.uniform1f(u.bend, +$('bend').value);
     gl.uniform1f(u.zoom, +$('zoom').value);
-    gl.uniform1f(u.snow, $('snow').checked ? 1 : 0);
-    gl.uniform1f(u.mirror, f === 'user' ? 1 : 0);
+    gl.uniform1f(u.amount, +$('amount').value);
+    gl.uniform1f(u.mirror, $('mode').value === 'user' ? 1 : 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   });
   requestAnimationFrame(draw);
 }
 
-function stopCams() { Object.values(streams).forEach(s => s.getTracks().forEach(t => t.stop())); streams = {}; }
-
-async function startCam(f) {
-  const h = +$('res').value;
-  const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: f }, width: { ideal: h * 16 / 9 }, height: { ideal: h }, frameRate: { ideal: +$('fps').value } } });
-  streams[f] = s;
-  cams[f].video.srcObject = s;
-  await cams[f].video.play().catch(() => {});
+function layout() {
+  cams.forEach((c, i) => { c.view.classList.toggle('on', i < picked.length); c.label.textContent = NAMES[picked[i]] || ''; });
+  [...$('chips').children].forEach((b, i) => b.classList.toggle('sel', picked.includes(i)));
 }
 
-const alive = f => streams[f] && streams[f].getVideoTracks()[0].readyState === 'live';
+NAMES.forEach((name, i) => {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => {
+    if (recording || busy) return msg('Stop recording to change modes.');
+    if (picked.includes(i)) { if (picked.length > 1) picked = picked.filter(x => x !== i); }
+    else if (picked.length < 3) picked.push(i);
+    else return msg('3 modes max. Tap a blue one to remove it.');
+    layout();
+  };
+  $('chips').appendChild(b);
+});
+
+function stopCams() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
 
 async function applyMode() {
   if (recording || busy) return;
   busy = true;
-  const want = $('mode').value;
   stopCams();
   try {
-    if (want === 'front') await startCam('user');
-    else await startCam('environment');
-    if (want === 'both') {
-      try { await startCam('user'); } catch (e) {}
-      await new Promise(r => setTimeout(r, 700));
-      // Some phones silently stop the first camera when the second one starts.
-      if (!alive('environment') || !alive('user')) {
-        stopCams(); await startCam('environment');
-        $('mode').value = 'back';
-        msg('This phone will not run both cameras at once. Using the back camera.', 6000);
-      }
-    }
+    const h = +$('res').value;
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: $('mode').value }, width: { ideal: h * 16 / 9 }, height: { ideal: h }, frameRate: { ideal: +$('fps').value } } });
+    video.srcObject = stream;
+    await video.play().catch(() => {});
   } catch (e) { msg('Camera error: ' + e.message, 8000); }
-  FACINGS.forEach(f => cams[f].view.classList.toggle('on', !!streams[f]));
-  $('modeBtn').textContent = $('mode').selectedOptions[0].textContent;
-  applyLook();
   busy = false;
 }
-
-function applyLook() { FACINGS.forEach(f => cams[f].view.classList.toggle('round', $('look').value === '2')); }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function startRecording() {
-  if (busy || !Object.keys(streams).length) return;
+  if (busy || !stream) return;
   if (!window.MediaRecorder) return msg('This browser cannot record video.');
   busy = true;
   $('saves').classList.remove('open');
@@ -186,16 +193,16 @@ async function startRecording() {
   const type = ['video/mp4', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   $('saveList').innerHTML = ''; unsaved = 0;
-  recorders = Object.keys(streams).map(f => {
-    const tracks = [...cams[f].canvas.captureStream(+$('fps').value).getVideoTracks()];
+  recorders = picked.map((mode, i) => {
+    const tracks = [...cams[i].canvas.captureStream(+$('fps').value).getVideoTracks()];
     if (micStream) tracks.push(micStream.getAudioTracks()[0].clone());
-    const r = new MediaRecorder(new MediaStream(tracks), { ...(type && { mimeType: type }), videoBitsPerSecond: 10000000 });
+    const r = new MediaRecorder(new MediaStream(tracks), { ...(type && { mimeType: type }), videoBitsPerSecond: 6000000 });
     const parts = [];
     r.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
     r.onstop = () => {
       tracks.forEach(t => t.stop());
       const mime = r.mimeType || type || 'video/mp4';
-      addSave(new File(parts, 'ski-' + (f === 'user' ? 'front' : 'back') + '-' + stamp + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime }));
+      addSave(new File(parts, 'ski-' + NAMES[mode].replace(/\W/g, '') + '-' + stamp + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime }));
     };
     r.start(1000);
     return r;
@@ -223,7 +230,7 @@ function stopRecording() {
 function addSave(file) {
   const b = document.createElement('button');
   b.className = 'wide';
-  b.textContent = 'Save ' + (file.name.includes('front') ? 'front' : 'back') + ' video';
+  b.textContent = 'Save ' + file.name.split('-')[1] + ' video';
   unsaved++;
   let saved = false;
   const done = () => { if (!saved) { saved = true; unsaved--; } b.textContent = 'Saved (tap to save again)'; };
@@ -239,15 +246,14 @@ function addSave(file) {
 }
 
 $('recBtn').onclick = () => recording ? stopRecording() : startRecording();
-$('modeBtn').onclick = () => { if (recording || busy) return; const m = $('mode'); m.selectedIndex = (m.selectedIndex + 1) % 3; applyMode(); };
+$('modeBtn').onclick = () => { if (recording || busy) return; const m = $('mode'); m.selectedIndex = 1 - m.selectedIndex; applyMode(); };
 $('setBtn').onclick = () => $('panel').classList.add('open');
 $('closeBtn').onclick = () => $('panel').classList.remove('open');
 $('savesDone').onclick = () => { if (!unsaved || confirm('Some videos are not saved and will be lost on the next recording. Close?')) $('saves').classList.remove('open'); };
-$('look').onchange = applyLook;
 $('mode').onchange = $('res').onchange = $('fps').onchange = () => { if (recording) return msg('Stop recording first.'); applyMode(); };
 window.onbeforeunload = e => { if (recording || unsaved) e.preventDefault(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopRecording(); else applyMode(); });
-applyMode(); draw();
+layout(); applyMode(); draw();
 </script>
 </body>
 </html>
