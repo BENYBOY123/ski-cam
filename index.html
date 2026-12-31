@@ -33,12 +33,14 @@
   .sheet.open { display: block; }
   .row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; gap: 12px; }
   .wide { width: 100%; margin-top: 10px; }
+  #stage { top: calc(env(safe-area-inset-top) + 44px) !important; }
+  @media (orientation: landscape) { #stage { flex-direction: row; } }
 </style>
 </head>
 <body>
 <div id="stage"></div>
 <video id="src" playsinline muted autoplay></video>
-<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v3</span></div>
+<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v4</span></div>
 <div id="msg"></div>
 <div id="chips"></div>
 <div id="bar">
@@ -49,6 +51,7 @@
 
 <div class="sheet" id="panel">
   <div class="row"><span>Camera</span><select id="mode"><option value="environment">Back</option><option value="user">Front</option></select></div>
+  <div class="row"><span>Video shape</span><select id="shape"><option value="wide" selected>Wide</option><option value="tall">Tall</option></select></div>
   <div class="row"><span>Fisheye strength</span><input type="range" id="bend" min="0.1" max="1" step="0.05" value="0.5"></div>
   <div class="row"><span>Zoom</span><input type="range" id="zoom" min="1" max="4" step="0.1" value="1"></div>
   <div class="row"><span>Color strength</span><input type="range" id="amount" min="0" max="1" step="0.05" value="1"></div>
@@ -72,7 +75,7 @@ function msg(t, ms = 4000) { const m = $('msg'); m.textContent = t; m.style.disp
 // Each camera is drawn through WebGL, so the look is part of the recording.
 const VS = 'attribute vec2 p; varying vec2 uv; void main(){ uv = p; gl_Position = vec4(p,0.,1.); }';
 const FS = `precision mediump float;
-varying vec2 uv; uniform sampler2D tex; uniform vec2 size; uniform float bend, zoom, amount, mirror; uniform int m;
+varying vec2 uv; uniform sampler2D tex; uniform vec2 size, crop; uniform float bend, zoom, amount, mirror; uniform int m;
 vec3 get(vec2 st){ if (st.x < 0.0 || st.x > 1.0 || st.y < 0.0 || st.y > 1.0) return vec3(0.0); return texture2D(tex, st).rgb; }
 void main(){
   vec2 n = size / min(size.x, size.y);
@@ -84,7 +87,7 @@ void main(){
   vec2 q = p * (1.0 + k * r * r) / (1.0 + k * edge * edge * 0.55);
   vec2 s = q / n / zoom;
   if (mirror > 0.5) s.x = -s.x;
-  vec2 st = s * 0.5 + 0.5;
+  vec2 st = s * crop * 0.5 + 0.5;
   vec3 o = get(st), c = o;
   float g = dot(o, vec3(0.299,0.587,0.114));
   if (m == 3) { c = (o - 0.5) * 1.12 + 0.48; c = mix(vec3(dot(c, vec3(0.333))), c, 1.35); }
@@ -123,7 +126,7 @@ const cams = [0, 1, 2].map(() => {
   [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  const u = {}; ['size','m','bend','zoom','amount','mirror'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
+  const u = {}; ['size','crop','m','bend','zoom','amount','mirror'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
   return { view, canvas, label, gl, u };
 });
 
@@ -131,11 +134,15 @@ function draw() {
   const w = video.videoWidth, h = video.videoHeight;
   if (stream && w) picked.forEach((mode, i) => {
     const { canvas, gl, u } = cams[i];
-    if (!recording && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+    const long = Math.max(w, h), short = Math.round(long * 9 / 16);
+    const wide = $('shape').value === 'wide', cw = wide ? long : short, ch = wide ? short : long;
+    if (!recording && (canvas.width !== cw || canvas.height !== ch)) { canvas.width = cw; canvas.height = ch; }
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
     gl.uniform2f(u.size, canvas.width, canvas.height);
     gl.uniform1i(u.m, mode);
+    const ratio = (canvas.width / canvas.height) / (w / h);
+    gl.uniform2f(u.crop, Math.min(1, ratio), Math.min(1, 1 / ratio));
     gl.uniform1f(u.bend, +$('bend').value);
     gl.uniform1f(u.zoom, +$('zoom').value);
     gl.uniform1f(u.amount, +$('amount').value);
@@ -254,6 +261,7 @@ $('savesDone').onclick = () => { if (!unsaved || confirm('Some videos are not sa
 $('mode').onchange = $('res').onchange = $('fps').onchange = () => { if (recording) return msg('Stop recording first.'); applyMode(); };
 window.onbeforeunload = e => { if (recording || unsaved) e.preventDefault(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopRecording(); else applyMode(); });
+$('shape').onchange = () => { if (recording) msg('The new shape applies after you stop.'); };
 layout(); applyMode(); draw();
 </script>
 </body>
