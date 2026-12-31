@@ -38,7 +38,7 @@
 <body>
 <div id="stage"></div>
 <video id="src" playsinline muted autoplay></video>
-<div class="top"><div id="timer">00:00</div></div>
+<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v3</span></div>
 <div id="msg"></div>
 <div id="chips"></div>
 <div id="bar">
@@ -63,6 +63,7 @@
 <div class="sheet" id="saves"><div id="saveList"></div><button class="wide" id="savesDone">Close</button></div>
 
 <script>
+window.onerror = (m, src, line) => { const e = document.getElementById('msg'); e.textContent = 'Error: ' + m + ' (line ' + line + ')'; e.style.display = 'block'; };
 const $ = id => document.getElementById(id);
 let stream = null, recorders = [], recording = false, busy = false, t0 = 0, timerId, micStream, wakeLock, unsaved = 0;
 
