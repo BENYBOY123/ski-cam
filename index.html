@@ -40,21 +40,24 @@
   #editor canvas { display: block; margin: 12px auto; max-width: 100%; max-height: 45vh; background: #111; }
   #editor select, #editor input[type=file] { width: 100%; margin-top: 10px; }
   #clipsBtn { position: fixed; top: calc(env(safe-area-inset-top) + 4px); right: 12px; z-index: 7; padding: 8px 12px; font-size: 14px; }
+  #editChips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  #editChips button { padding: 8px 12px; font-size: 14px; }
+  #editChips button.sel { background: #2b7fff; }
 </style>
 </head>
 <body>
 <div id="stage"></div>
 <video id="src" playsinline muted autoplay></video>
-<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v5</span></div>
+<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v7</span></div>
 <div id="msg"></div>
 <button id="clipsBtn">My clips</button>
 <div id="editor">
   <button id="backBtn">&lsaquo; Camera</button>
   <input type="file" id="files" accept="video/*" multiple>
-  <select id="filter"></select>
+  <div id="editChips"></div>
   <canvas id="editCanvas" width="640" height="360"></canvas>
   <div id="status">Choose one or more videos.</div>
-  <button class="wide" id="applyBtn">Apply filter</button>
+  <button class="wide" id="applyBtn">Apply filters</button>
   <div id="editSaves"></div>
 </div>
 <video id="clip" playsinline preload="auto"></video>
@@ -67,8 +70,9 @@
 
 <div class="sheet" id="panel">
   <div class="row"><span>Camera</span><select id="mode"><option value="environment">Back</option><option value="user">Front</option></select></div>
+  <div class="row"><span>Back lens</span><select id="lens"><option value="ultra" selected>Ultra-wide (0.5x)</option><option value="main">Main (1x)</option></select></div>
   <div class="row"><span>Video shape</span><select id="shape"><option value="wide" selected>Wide</option><option value="tall">Tall</option></select></div>
-  <div class="row"><span>Fisheye strength</span><input type="range" id="bend" min="0.1" max="1" step="0.05" value="0.5"></div>
+  <div class="row"><span>Fisheye strength</span><input type="range" id="bend" min="0.1" max="1" step="0.05" value="0.7"></div>
   <div class="row"><span>Zoom</span><input type="range" id="zoom" min="1" max="4" step="0.1" value="1"></div>
   <div class="row"><span>Color strength</span><input type="range" id="amount" min="0" max="1" step="0.05" value="1"></div>
   <div class="row"><span>Resolution</span><select id="res"><option value="720" selected>720p</option><option value="1080">1080p</option></select></div>
@@ -91,37 +95,55 @@ function msg(t, ms = 4000) { const m = $('msg'); m.textContent = t; m.style.disp
 // Each camera is drawn through WebGL, so the look is part of the recording.
 const VS = 'attribute vec2 p; varying vec2 uv; void main(){ uv = p; gl_Position = vec4(p,0.,1.); }';
 const FS = `precision mediump float;
-varying vec2 uv; uniform sampler2D tex; uniform vec2 size, crop; uniform float bend, zoom, amount, mirror; uniform int m;
+varying vec2 uv; uniform sampler2D tex; uniform vec2 size, crop; uniform float bend, zoom, amount, mirror, time; uniform float on[16];
 vec3 get(vec2 st){ if (st.x < 0.0 || st.x > 1.0 || st.y < 0.0 || st.y > 1.0) return vec3(0.0); return texture2D(tex, st).rgb; }
+float luma(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }
+float noise(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+vec3 sat(vec3 c, float k){ return mix(vec3(luma(c)), c, k); }
 void main(){
   vec2 n = size / min(size.x, size.y);
-  vec2 p = uv * n;
-  float r = length(p);
-  bool lens = m == 1 || m == 2;
-  float k = lens ? bend : 0.0;
-  float edge = lens ? min(length(n), 1.6) : 1.0;
-  vec2 q = p * (1.0 + k * r * r) / (1.0 + k * edge * edge * 0.55);
-  vec2 s = q / n / zoom;
-  if (mirror > 0.5) s.x = -s.x;
-  vec2 st = s * crop * 0.5 + 0.5;
-  vec3 o = get(st), c = o;
-  float g = dot(o, vec3(0.299,0.587,0.114));
-  if (m == 3) { c = (o - 0.5) * 1.12 + 0.48; c = mix(vec3(dot(c, vec3(0.333))), c, 1.35); }
-  if (m == 4) c = o * vec3(1.15, 1.02, 0.82);
-  if (m == 5) c = o * vec3(0.85, 0.98, 1.18);
-  if (m == 6) c = vec3((g - 0.5) * 1.2 + 0.5);
-  if (m == 7) c = vec3(g) * vec3(1.2, 1.0, 0.75);
-  if (m == 8) c = mix(vec3(0.0,0.22,0.3), vec3(1.15,0.92,0.7), g) * 0.6 + o * 0.45;
-  if (m == 9) c = o * vec3(1.2, 0.9, 0.8) + vec3(0.08, 0.0, 0.06) * (1.0 - g);
-  if (m == 10) { c = vec3(get(st + vec2(0.006,0.0)).r, o.g, get(st - vec2(0.006,0.0)).b) * 0.9 + 0.06; c *= 0.92 + 0.08 * sin(st.y * 1400.0); }
+  float r = length(uv * n);
+  float d = length(uv) / 1.41421;
+  bool fish = on[0] > 0.5, ball = on[1] > 0.5, vhs = on[9] > 0.5, vx = on[10] > 0.5;
+  vec2 f = uv;
+  if (fish) f *= 1.0 - 0.55 * bend * (1.0 - d * d);
+  else if (ball) { float edge = min(length(n), 1.6); f *= (1.0 + bend * r * r) / (1.0 + bend * edge * edge * 0.55); }
+  if (mirror > 0.5) f.x = -f.x;
+  f *= crop * 0.5 / zoom;
+  vec2 st = f + 0.5;
+  float ca = (fish ? 0.014 * d * d : 0.0) + (vhs ? 0.008 : 0.0);
+  vec3 o = vec3(get(f * (1.0 - ca) + 0.5).r, get(st).g, get(f * (1.0 + ca) + 0.5).b);
+  vec2 t = 1.5 / size;
+  vec3 blur = (get(st + t) + get(st - t) + get(st + vec2(t.x, -t.y)) + get(st - vec2(t.x, -t.y))) * 0.25;
+  if (fish) o = mix(o, blur, 0.6 * smoothstep(0.6, 1.0, d));
+  if (vx) o += (o - blur) * 0.6;
+  vec3 c = o;
+  if (fish) c = sat((c - 0.5) * 1.14 + 0.49, 1.12) * vec3(1.03, 1.0, 0.96);
+  if (on[2] > 0.5) c = sat((c - 0.5) * 1.12 + 0.48, 1.35);
+  if (on[3] > 0.5) c *= vec3(1.15, 1.02, 0.82);
+  if (on[4] > 0.5) c *= vec3(0.85, 0.98, 1.18);
+  if (on[8] > 0.5) c = c * vec3(1.2, 0.9, 0.8) + vec3(0.08, 0.0, 0.06) * (1.0 - luma(c));
+  if (on[7] > 0.5) c = mix(vec3(0.0,0.22,0.3), vec3(1.15,0.92,0.7), luma(c)) * 0.6 + c * 0.45;
+  if (vx) c = sat(c, 0.88) * vec3(0.98, 1.02, 1.0) + 0.02;
+  if (on[11] > 0.5) { c = pow(max(c, 0.0), vec3(0.82)); c *= mix(vec3(0.85,1.0,1.15), vec3(1.25,1.0,0.7), smoothstep(0.2, 0.8, luma(c))); }
+  if (on[12] > 0.5) c = sat((c - 0.5) * 1.35 + 0.47, 0.75) + (noise(uv * 431.0 + time) - 0.5) * 0.12;
+  if (on[13] > 0.5) { float g = luma(c); c = (sat(c, 0.45) - 0.5) * 1.3 + 0.52 + (g - 0.5) * 0.15; }
+  if (on[14] > 0.5) { c = c * vec3(1.1, 0.98, 0.8) * 0.88 + vec3(0.1, 0.07, 0.05); c *= 0.95 + 0.05 * noise(vec2(floor(time * 18.0), 1.0)); c += (noise(floor(uv * size * 0.25) + floor(time * 18.0)) - 0.5) * 0.13; c *= 1.0 - 0.5 * d * d * d; }
+  if (on[15] > 0.5) c = sat(c, 0.8) * 0.82 + 0.12;
+  if (on[5] > 0.5) c = vec3((luma(c) - 0.5) * 1.2 + 0.5);
+  if (on[6] > 0.5) c = luma(c) * vec3(1.2, 1.0, 0.75);
+  if (vhs) { c = c * 0.9 + 0.06; c *= 0.92 + 0.08 * sin(st.y * 1400.0); }
   c = mix(o, c, amount);
-  if (m == 1) c *= 1.0 - 0.6 * smoothstep(0.9, length(n), r);
-  if (m == 2) c *= 1.0 - smoothstep(0.97, 0.99, r);
+  if (fish) {
+    float e = pow(pow(abs(uv.x), 2.6) + pow(abs(uv.y), 2.6), 1.0 / 2.6);
+    c *= (1.0 - 0.35 * d * d * d) * (1.0 - smoothstep(1.06, 1.12, e));
+  }
+  if (ball) c *= 1.0 - smoothstep(0.97, 0.99, r);
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-const NAMES = ['Normal','Fisheye','Round','Snow pop','Warm','Cold','B&W','Sepia','Film','Sunset','VHS'];
-let picked = [1, 3, 0];
+const NAMES = ['Fisheye','Round','Snow pop','Warm','Cold','B&W','Sepia','Film','Sunset','VHS','VX tape','Street night','Grit','Bleach','Super 8','Faded'];
+let picked = [0];
 const video = $('src');
 function makeGL(canvas) {
   const gl = canvas.getContext('webgl');
@@ -140,12 +162,12 @@ function makeGL(canvas) {
   [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  const u = {}; ['size','crop','m','bend','zoom','amount','mirror'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
+  const u = {}; ['size','crop','on[0]','bend','zoom','amount','mirror','time'].forEach(n => u[n] = gl.getUniformLocation(prog, n));
   return { gl, u };
 }
-const cams = [0, 1, 2].map(() => {
+const cams = [0].map(() => {
   const view = document.createElement('div'), canvas = document.createElement('canvas'), label = document.createElement('span');
-  view.className = 'view'; view.append(canvas, label); $('stage').appendChild(view);
+  view.className = 'view'; view.append(canvas); $('stage').appendChild(view);
   const { gl, u } = makeGL(canvas) || {};
   if (!gl) { msg('This browser cannot draw the camera effects.', 10000); return null; }
   return { view, canvas, label, gl, u };
@@ -153,41 +175,44 @@ const cams = [0, 1, 2].map(() => {
 
 function draw() {
   const w = video.videoWidth, h = video.videoHeight;
-  if (stream && w && !editing) picked.forEach((mode, i) => {
-    const { canvas, gl, u } = cams[i];
+  if (stream && w && !editing) {
+    const { canvas } = cams[0];
     const long = Math.max(w, h), short = Math.round(long * 9 / 16);
     const wide = $('shape').value === 'wide', cw = wide ? long : short, ch = wide ? short : long;
     if (!recording && (canvas.width !== cw || canvas.height !== ch)) { canvas.width = cw; canvas.height = ch; }
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
-    gl.uniform2f(u.size, canvas.width, canvas.height);
-    gl.uniform1i(u.m, mode);
     const ratio = (canvas.width / canvas.height) / (w / h);
-    gl.uniform2f(u.crop, Math.min(1, ratio), Math.min(1, 1 / ratio));
-    gl.uniform1f(u.bend, +$('bend').value);
-    gl.uniform1f(u.zoom, +$('zoom').value);
-    gl.uniform1f(u.amount, +$('amount').value);
-    gl.uniform1f(u.mirror, $('mode').value === 'user' ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  });
+    paint(cams[0], video, canvas, picked, [Math.min(1, ratio), Math.min(1, 1 / ratio)], +$('zoom').value, $('mode').value === 'user');
+  }
   requestAnimationFrame(draw);
 }
 
+// Draw one frame with every picked filter on top of each other.
+function paint({ gl, u }, source, canvas, list, crop, zoom, mirror) {
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, source);
+  gl.uniform2f(u.size, canvas.width, canvas.height);
+  gl.uniform2f(u.crop, crop[0], crop[1]);
+  gl.uniform1fv(u['on[0]'], NAMES.map((_, i) => list.includes(i) ? 1 : 0));
+  gl.uniform1f(u.bend, +$('bend').value);
+  gl.uniform1f(u.zoom, zoom);
+  gl.uniform1f(u.amount, +$('amount').value);
+  gl.uniform1f(u.mirror, mirror ? 1 : 0);
+  gl.uniform1f(u.time, performance.now() / 1000 % 100);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function toggle(list, i) { const at = list.indexOf(i); if (at < 0) list.push(i); else list.splice(at, 1); }
+const label = list => list.length ? list.map(i => NAMES[i].replace(/\W/g, '')).join('+') : 'Normal';
+
 function layout() {
-  cams.forEach((c, i) => { c.view.classList.toggle('on', i < picked.length); c.label.textContent = NAMES[picked[i]] || ''; });
+  cams[0].view.classList.add('on');
   [...$('chips').children].forEach((b, i) => b.classList.toggle('sel', picked.includes(i)));
 }
 
 NAMES.forEach((name, i) => {
   const b = document.createElement('button');
   b.textContent = name;
-  b.onclick = () => {
-    if (recording || busy) return msg('Stop recording to change modes.');
-    if (picked.includes(i)) { if (picked.length > 1) picked = picked.filter(x => x !== i); }
-    else if (picked.length < 3) picked.push(i);
-    else return msg('3 modes max. Tap a blue one to remove it.');
-    layout();
-  };
+  b.onclick = () => { toggle(picked, i); layout(); };
   $('chips').appendChild(b);
 });
 
@@ -200,6 +225,14 @@ async function applyMode() {
   try {
     const h = +$('res').value;
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: $('mode').value }, width: { ideal: h * 16 / 9 }, height: { ideal: h }, frameRate: { ideal: +$('fps').value } } });
+    if ($('mode').value === 'environment' && $('lens').value === 'ultra') {
+      // Lens names are only visible once camera access is allowed.
+      const cam = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'videoinput' && /ultra.?wide/i.test(d.label));
+      if (cam) {
+        stopCams();
+        stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: cam.deviceId }, width: { ideal: h * 16 / 9 }, height: { ideal: h }, frameRate: { ideal: +$('fps').value } } });
+      } else msg('No ultra-wide lens found. Using the main lens.');
+    }
     video.srcObject = stream;
     await video.play().catch(() => {});
   } catch (e) { msg('Camera error: ' + e.message, 8000); }
@@ -222,16 +255,17 @@ async function startRecording() {
   const type = ['video/mp4', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   $('saveList').innerHTML = ''; unsaved = 0;
-  recorders = picked.map((mode, i) => {
-    const tracks = [...cams[i].canvas.captureStream(+$('fps').value).getVideoTracks()];
+  const filters = label(picked);
+  recorders = cams.map(cam => {
+    const tracks = [...cam.canvas.captureStream(+$('fps').value).getVideoTracks()];
     if (micStream) tracks.push(micStream.getAudioTracks()[0].clone());
-    const r = new MediaRecorder(new MediaStream(tracks), { ...(type && { mimeType: type }), videoBitsPerSecond: 6000000 });
+    const r = new MediaRecorder(new MediaStream(tracks), { ...(type && { mimeType: type }), videoBitsPerSecond: 8000000 });
     const parts = [];
     r.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
     r.onstop = () => {
       tracks.forEach(t => t.stop());
       const mime = r.mimeType || type || 'video/mp4';
-      addSave(new File(parts, 'ski-' + NAMES[mode].replace(/\W/g, '') + '-' + stamp + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime }));
+      addSave(new File(parts, 'ski-' + filters + '-' + stamp + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime }));
     };
     r.start(1000);
     return r;
@@ -259,7 +293,7 @@ function stopRecording() {
 function addSave(file) {
   const b = document.createElement('button');
   b.className = 'wide';
-  b.textContent = 'Save ' + file.name.split('-')[1] + ' video';
+  b.textContent = 'Save video';
   unsaved++;
   let saved = false;
   const done = () => { if (!saved) { saved = true; unsaved--; } b.textContent = 'Saved (tap to save again)'; };
@@ -279,34 +313,29 @@ $('modeBtn').onclick = () => { if (recording || busy) return; const m = $('mode'
 $('setBtn').onclick = () => $('panel').classList.add('open');
 $('closeBtn').onclick = () => $('panel').classList.remove('open');
 $('savesDone').onclick = () => { if (!unsaved || confirm('Some videos are not saved and will be lost on the next recording. Close?')) $('saves').classList.remove('open'); };
-$('mode').onchange = $('res').onchange = $('fps').onchange = () => { if (recording) return msg('Stop recording first.'); applyMode(); };
+$('lens').onchange = $('mode').onchange = $('res').onchange = $('fps').onchange = () => { if (recording) return msg('Stop recording first.'); applyMode(); };
 window.onbeforeunload = e => { if (recording || unsaved) e.preventDefault(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopRecording(); else applyMode(); });
 $('shape').onchange = () => { if (recording) msg('The new shape applies after you stop.'); };
 // ---- My clips page: apply a filter to videos already on the phone ----
 let editing = false, processing = false, cancelled = false, audioCtx, audioOut;
 const clip = $('clip'), editCanvas = $('editCanvas'), edit = makeGL(editCanvas);
-NAMES.forEach((n, i) => $('filter').add(new Option(n, i)));
-$('filter').value = 3;
+const editPicked = [0];
+NAMES.forEach((name, i) => {
+  const b = document.createElement('button');
+  b.textContent = name; b.classList.toggle('sel', editPicked.includes(i));
+  b.onclick = () => { if (processing) return; toggle(editPicked, i); b.classList.toggle('sel', editPicked.includes(i)); };
+  $('editChips').appendChild(b);
+});
 
 function drawClip() {
   if (!editing) return;
   const w = clip.videoWidth, h = clip.videoHeight;
   if (w && clip.readyState >= 2) {
-    const { gl, u } = edit;
     const max = +$('res').value * 16 / 9, k = Math.min(1, max / Math.max(w, h));
     const cw = Math.round(w * k / 2) * 2, ch = Math.round(h * k / 2) * 2;
     if (editCanvas.width !== cw || editCanvas.height !== ch) { editCanvas.width = cw; editCanvas.height = ch; }
-    gl.viewport(0, 0, cw, ch);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, clip);
-    gl.uniform2f(u.size, cw, ch);
-    gl.uniform2f(u.crop, 1, 1);
-    gl.uniform1i(u.m, +$('filter').value);
-    gl.uniform1f(u.bend, +$('bend').value);
-    gl.uniform1f(u.zoom, 1);
-    gl.uniform1f(u.amount, +$('amount').value);
-    gl.uniform1f(u.mirror, 0);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    paint(edit, clip, editCanvas, editPicked, [1, 1], 1, false);
   }
   requestAnimationFrame(drawClip);
 }
@@ -360,7 +389,7 @@ async function processClip(file) {
   if (!complete || cancelled) return null;
   const mime = r.mimeType || type || 'video/mp4';
   const base = file.name.replace(/\.[^.]*$/, '');
-  return new File(parts, base + '-' + NAMES[+$('filter').value].replace(/\W/g, '') + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime });
+  return new File(parts, base + '-' + label(editPicked) + (mime.includes('mp4') ? '.mp4' : '.webm'), { type: mime });
 }
 
 function addEdited(file) {
@@ -383,7 +412,7 @@ $('applyBtn').onclick = async () => {
   const files = [...$('files').files];
   if (processing || !files.length) return;
   processing = true; cancelled = false;
-  $('applyBtn').disabled = $('files').disabled = $('filter').disabled = true;
+  $('applyBtn').disabled = $('files').disabled = true;
   try {
     // Sound has to be unlocked during the tap.
     try {
@@ -403,10 +432,10 @@ $('applyBtn').onclick = async () => {
       if (!out) { cancelled = true; break; }
       addEdited(out);
     }
-    $('status').textContent = cancelled ? 'Stopped. Tap Apply filter to try again.' : 'Done. Tap to save.';
+    $('status').textContent = cancelled ? 'Stopped. Tap Apply filters to try again.' : 'Done. Tap to save.';
   } catch (e) { $('status').textContent = 'Could not process: ' + e.message; }
   processing = false;
-  $('applyBtn').disabled = $('files').disabled = $('filter').disabled = false;
+  $('applyBtn').disabled = $('files').disabled = false;
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && processing) { cancelled = true; clip.pause(); } });
 
