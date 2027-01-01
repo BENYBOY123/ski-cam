@@ -48,13 +48,19 @@
 <body>
 <div id="stage"></div>
 <video id="src" playsinline muted autoplay></video>
-<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v8</span></div>
+<div class="top"><div id="timer">00:00</div><span style="margin-left:8px;align-self:center;background:#2b7fff;border-radius:10px;padding:3px 8px;font-size:12px">v9</span></div>
 <div id="msg"></div>
 <button id="clipsBtn">My clips</button>
 <div id="editor">
   <button id="backBtn">&lsaquo; Camera</button>
   <input type="file" id="files" accept="video/*" multiple>
   <div id="editChips"></div>
+  <select id="upright">
+    <option value="whole">Upright clips: make sideways, keep whole skier</option>
+    <option value="fill">Upright clips: make sideways, zoom to fill</option>
+    <option value="keep">Upright clips: leave upright</option>
+  </select>
+  <div class="row"><span>Zoom to fill: aim up or down</span><input type="range" id="aim" min="0" max="1" step="0.02" value="0.5"></div>
   <canvas id="editCanvas" width="640" height="360"></canvas>
   <div id="status">Choose one or more videos.</div>
   <button class="wide" id="applyBtn">Apply filters</button>
@@ -331,11 +337,32 @@ function drawClip() {
   const w = clip.videoWidth, h = clip.videoHeight;
   if (w && clip.readyState >= 2) {
     const max = +$('res').value * 16 / 9, k = Math.min(1, max / Math.max(w, h));
-    const cw = Math.round(w * k / 2) * 2, ch = Math.round(h * k / 2) * 2;
+    const turn = h > w && $('upright').value !== 'keep';
+    const cw = turn ? Math.round(h * k / 2) * 2 : Math.round(w * k / 2) * 2;
+    const ch = turn ? Math.round(cw * 9 / 32) * 2 : Math.round(h * k / 2) * 2;
     if (editCanvas.width !== cw || editCanvas.height !== ch) { editCanvas.width = cw; editCanvas.height = ch; }
-    paint(edit, clip, editCanvas, editPicked, [1, 1], 1, false);
+    paint(edit, turn ? sideways(w, h, cw, ch) : clip, editCanvas, editPicked, [1, 1], 1, false);
   }
   requestAnimationFrame(drawClip);
+}
+
+// Rebuild an upright frame as a sideways one before the filters go on.
+const comp = document.createElement('canvas'), tiny = document.createElement('canvas');
+function sideways(w, h, cw, ch) {
+  if (comp.width !== cw || comp.height !== ch) { comp.width = cw; comp.height = ch; }
+  const x = comp.getContext('2d'), band = w * 9 / 16;
+  if ($('upright').value === 'fill') {
+    x.drawImage(clip, 0, (h - band) * +$('aim').value, w, band, 0, 0, cw, ch);
+    return comp;
+  }
+  // Soft background for the sides: shrink the middle of the frame, then stretch it back.
+  tiny.width = 48; tiny.height = 27;
+  tiny.getContext('2d').drawImage(clip, 0, (h - band) / 2, w, band, 0, 0, 48, 27);
+  x.drawImage(tiny, 0, 0, cw, ch);
+  // The fisheye magnifies the middle, so leave headroom when it is on.
+  const dh = ch * (editPicked.includes(0) ? 0.72 : 1), dw = dh * w / h;
+  x.drawImage(clip, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+  return comp;
 }
 
 function load(file) {
@@ -410,7 +437,7 @@ $('applyBtn').onclick = async () => {
   const files = [...$('files').files];
   if (processing || !files.length) return;
   processing = true; cancelled = false;
-  $('applyBtn').disabled = $('files').disabled = true;
+  $('applyBtn').disabled = $('files').disabled = $('upright').disabled = true;
   try {
     // Sound has to be unlocked during the tap.
     try {
@@ -433,7 +460,7 @@ $('applyBtn').onclick = async () => {
     $('status').textContent = cancelled ? 'Stopped. Tap Apply filters to try again.' : 'Done. Tap to save.';
   } catch (e) { $('status').textContent = 'Could not process: ' + e.message; }
   processing = false;
-  $('applyBtn').disabled = $('files').disabled = false;
+  $('applyBtn').disabled = $('files').disabled = $('upright').disabled = false;
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && processing) { cancelled = true; clip.pause(); } });
 
